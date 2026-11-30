@@ -7,7 +7,7 @@
 #   bubble.show(False, "통로2 통과 불가", "박스가 통로를 막고 있습니다")          # 빨강
 #   bubble.hide() / bubble.stop()                              # 숨기기 / 완전히 끄기
 #
-# 위치는 lidar_drive.pose() (follow_cam.py 와 같은 로봇 위치)를 매 프레임 따라간다.
+# 로봇 시점(앞 카메라)일 때는 숨긴다. 위치는 lidar_drive.pose() (follow_cam.py 와 같은 로봇 위치)를 매 프레임 따라간다.
 
 import builtins
 import math
@@ -21,7 +21,8 @@ LIFT_PX = 44            # 꼬리 끝(로봇 쪽)에서 말풍선 아래쪽까지
 RADIUS = 34             # 모서리 둥글기 (화면 단위. 말풍선 높이의 절반을 넘으면 알약 모양이 된다)
 FONT_TITLE = 20
 FONT_BODY = 15
-PAD = 12
+PAD = 14                # 위아래 여백 (화면 단위)
+PAD_X = 30              # 좌우 여백. 모서리가 둥글어서(RADIUS) 긴 제목의 양 끝이 테두리 곡선에 닿지 않도록 위아래보다 넉넉히 둔다
 MAX_CHARS = 26          # 한 줄 글자 수 (한글 기준)
 MAX_LINES = 4           # 이유 줄 수 (넘으면 … 로 줄임)
 FRAME_ID = "amr_cosmos_bubble"
@@ -126,7 +127,7 @@ def _build(kind, title, body):
         if len(lines) > MAX_LINES:
             lines = lines[:MAX_LINES]
             lines[-1] = lines[-1][: MAX_CHARS - 1] + "…"
-    w = max([_text_w(title, FONT_TITLE)] + [_text_w(l, FONT_BODY) for l in lines]) + 2 * PAD
+    w = max([_text_w(title, FONT_TITLE)] + [_text_w(l, FONT_BODY) for l in lines]) + 2 * PAD_X
     lh = K * (FONT_BODY + 4)                        # 본문 한 줄 높이
     th = K * (FONT_TITLE + 4)                       # 제목 줄 높이
     h = PAD * 2 + th + (6 if lines else 0) + len(lines) * lh
@@ -213,10 +214,25 @@ def _drop_view():
     s.update(view=None, root=None, body=None, win=None, built=None)
 
 
+def _robot_view():
+    """뷰포트 카메라가 '로봇 시점'(Cosmos 가 보는 앞 카메라)인가. 이때는 말풍선을 숨긴다 (로봇 머리 위에 있는 말풍선이 로봇 안에서 본
+    화면에서는 어울리지 않고 시야를 가린다)."""
+    try:
+        import amr_scene
+        from omni.kit.viewport.utility import get_active_viewport
+        return str(get_active_viewport().camera_path) == amr_scene.FRONT_CAM
+    except Exception:
+        return False
+
+
 def _tick(_e=None):
     s = _st()
     s["tick_t"] = time.time()                  # 심장박동: 구독이 실제로 불리는지 확인용
     if s["view"] is None or s["content"] is None:
+        return
+    if _robot_view():                          # 로봇 시점에서는 말풍선을 보이지 않게 한다 (내용은 그대로 두어서 다른 시점으로 바꾸면 다시 보인다)
+        if s["root"] is not None:
+            s["root"].visible = False
         return
     from omni.ui import scene as sc
     try:

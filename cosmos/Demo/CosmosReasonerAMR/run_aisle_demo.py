@@ -16,6 +16,7 @@ import amr_scene
 import capture
 import dynamic_events
 import incidents
+import perf_mode
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(ROOT, "logs", "aisle_demo.jsonl")
@@ -67,6 +68,11 @@ MODES = ("lidar", "lidar_only")
 # lidar_only = 라이다 주행만 (Cosmos 끔) — '라이다만 있는 AMR' 비교용
 
 
+DIAG = True                                          # True 면 진행 기록에 준비 단계별 걸린 시간과 주행 첫 몇 초의 프레임(fps)을 남긴다 (끊김 원인 찾기용)
+DIAG_FPS_SEC = 15                                    # 주행을 시작한 뒤 이 초 동안 1초마다 fps 를 기록한다
+COSMOS_DOWN_TITLE = "Cosmos에 연결되지 않았습니다"
+COSMOS_DOWN_BODY = "서버 주소와 연결 상태를 확인하세요\n잠시 뒤 처음 위치로 돌아갑니다"
+FAIL_RESET_DELAY_SEC = 3.0                           # 목적지에 가지 못하고 끝났을 때, 말풍선을 보여 준 뒤 출발점으로 되돌리기까지 기다리는 시간 (초, 실제 시간)
 ARRIVE_VIEW_DELAY_SEC = 3.0                          # 목적지에 도착한 뒤 위에서 보기로 바꾸기까지 기다리는 시간 (초, 실제 시간)
 
 
@@ -90,6 +96,18 @@ async def _stop_and_reset():
     amr_scene.set_robot_pose(*amr_scene.START, 90.0)
 
 
+async def _fps_log(on_event, secs):
+    """주행 시작 직후 1초마다 프레임(fps)을 진행 기록에 남긴다. 끝나거나 취소되면 멈춘다."""
+    import omni.kit.app
+    app = omni.kit.app.get_app()
+    for i in range(secs):
+        t0, n = time.time(), 0
+        while time.time() - t0 < 1.0:
+            await app.next_update_async()
+            n += 1
+        on_event("info", f"[진단] 주행 {i + 1}초째 {n} fps")
+
+
 async def run(aisle_states=None, goal="GOAL", rebuild=False, on_event=None, on_judgement=None, on_image=None,
               mode="lidar", dynamic=True, save_data=False, on_block=None):
     """aisle_states: {"A": "boxes", ...} (적지 않은 통로는 비움). mode: MODES 중 하나.
@@ -103,14 +121,38 @@ async def run(aisle_states=None, goal="GOAL", rebuild=False, on_event=None, on_j
     builtins._aisle_demo = status
     loop = asyncio.get_event_loop()
     rec = seg = None                                # 데이터 저장용 (save_data 가 켜졌을 때만)
+    fps_task = None
+    t_lap = [time.time()]
+
+    def lap(name):
+        """준비 단계가 끝날 때마다 걸린 시간을 진행 기록에 남긴다 (DIAG)."""
+        if DIAG and ui_event:
+            now = time.time()
+            ui_event("info", f"[진단] {name}: {now - t_lap[0]:.1f}초")
+            t_lap[0] = now
+
     try:
         _route(lambda r: r.ensure_view())           # 지점 이름·지나온 경로 화면은 가장 아래층 (띠·말풍선보다 먼저 만든다)
         _route(lambda r: r.start_trail())           # 지난 주행의 지나온 경로를 지우고 이번 주행의 경로를 기록하기 시작한다
         _overlays_reset()                           # 플레이를 누르자마자 지난 주행의 말풍선·경로 띠를 치운다 (준비하는 동안 옛 말풍선이 남아 보였다).
                                                     # 띠 화면을 먼저 만들어 두면 말풍선이 항상 띠 위에 그려진다
+        lap("화면 정리")
+        if mode != "lidar_only":
+            # Cosmos 를 쓰는 모드: 출발하기 전에 서버가 응답하는지 먼저 본다 (연결이 안 되면 달리다가 판단 단계에서야 알게 되고,
+            # 서버 주소가 틀리면 응답을 기다리느라 한참 걸린다). 안 되면 말풍선으로 알리고 움직이지 않는다
+            up, _info = await loop.run_in_executor(None, aisle_judge.cc.server_ok)
+            if not up:
+                status["cosmos_down"] = True
+                if ui_event:
+                    ui_event("error", "Cosmos 서버에 연결되지 않았습니다 → 주행하지 않습니다 (서버 주소와 연결 상태를 확인하세요)")
+                _bubble(lambda b: b.show(False, COSMOS_DOWN_TITLE, COSMOS_DOWN_BODY))
+                await _wait_real(FAIL_RESET_DELAY_SEC)
+                status["done"] = True
+                return status
         if rebuild:
             capture.reset()
             amr_scene.build()
+            lap("장면 만들기")
         if mode not in MODES:
             raise ValueError(f"mode 는 {MODES} 중 하나: {mode!r}")
         import lidar_drive
@@ -118,8 +160,14 @@ async def run(aisle_states=None, goal="GOAL", rebuild=False, on_event=None, on_j
         lidar_drive.prepare()                       # 타임라인 정지 + 로봇을 START 로 (장애물 충돌체는 정지 상태에서 만든다)
         for _ in range(5):                          # stop 이 실제로 처리될 때까지
             await omni.kit.app.get_app().next_update_async()
+        lap("정지·출발점 이동")
+        # 성능 모드(물리 CPU, 반사·AO·반투명 끔)는 주행하는 동안만 켠다 (끝나면 finally 에서 되돌림: 장면 파일에 남지 않고 평소 화면은 그대로).
+        # 뷰포트 해상도는 바꾸지 않는다. 물리 설정은 타임라인이 멈춘 지금만 바꿀 수 있다
+        if perf_mode.set_on(True) and ui_event:
+            ui_event("info", "성능 모드: 주행 중에는 물리를 CPU 로, 반사·AO·반투명을 끕니다 (해상도는 그대로)")
         capture.reset()                             # Play 중에 만들어진 렌더 프로덕트가 남아 있으면 정리 (핸들로)
         capture.prepare(amr_scene.FRONT_CAM)        # 카메라 렌더 프로덕트도 Play 전에 만든다
+        lap("카메라 렌더 프로덕트 만들기")
         if save_data and mode != "lidar_only":
             # 박스 라벨용 어노테이터를 Play 전에 붙여 둔다. 주행 중에는 카메라 렌더 갱신이 꺼져 있다가 사진 찍을 때만 켜지므로
             # (capture.set_gating) 이 어노테이터도 평소에는 비용이 없다.
@@ -135,6 +183,7 @@ async def run(aisle_states=None, goal="GOAL", rebuild=False, on_event=None, on_j
         # (놓자마자 같은 프레임에 Play 하면 콘·표지판 등이 화면에 안 그려진 적이 있다)
         for _ in range(10):
             await omni.kit.app.get_app().next_update_async()
+        lap("장애물 배치 반영 대기")
         truth = incidents.truth()
         status["eff_state"] = {}                    # 채점용: 통로별로 판단 순간의 정답 (작업자가 통로에 있었으면 'worker')
         amr_scene.move_goal_marker(goal)            # 목적지 표시를 이 목적지로 옮기고 빨강으로 (도착하면 초록)
@@ -149,6 +198,8 @@ async def run(aisle_states=None, goal="GOAL", rebuild=False, on_event=None, on_j
             if kind == "arrived":
                 amr_scene.set_goal_state("arrived")  # 도착 → 목적지 표시가 초록으로 (위에서 보기로 바꾸는 것은 3초 뒤: drive_to 가 끝난 다음)
             status["events"].append((time.strftime("%H:%M:%S"), kind, text))
+            if kind == "stuck":
+                status["fail_reason"] = text           # 목적지에 가지 못했을 때 말풍선에 쓸 이유
             if kind in ("arrived", "stuck", "stopped"):
                 _ribbon()                               # 도착·정지하면 경로 띠를 지운다
             if ui_event:
@@ -189,6 +240,13 @@ async def run(aisle_states=None, goal="GOAL", rebuild=False, on_event=None, on_j
                 return False, None
             _bubble(lambda b: b.thinking(f"통로{no}"))
             res = await loop.run_in_executor(None, aisle_judge.judge, b64, aisle)
+            if res["error"] and aisle_judge.is_connection_error(res["error"]):
+                # 연결이 안 된 것을 '막힘' 으로 보고 옆 통로로 넘어가지 않는다: 알리고 멈춘다 (채점·기록에도 넣지 않는다)
+                status["cosmos_down"] = True
+                on_event("error", f"통로{no}: Cosmos 서버에 연결되지 않았습니다 → 주행을 멈춥니다")
+                _bubble(lambda b: b.show(False, COSMOS_DOWN_TITLE, COSMOS_DOWN_BODY))
+                nav.stop_requested = True
+                return False, None
             row = {"aisle": aisle, "state": eff, "truth_passable": incidents.passable(eff),
                    "decision": res["decision"], "obstacle": res["obstacle"], "reason": res["reason"],
                    "confidence": res["confidence"], "sec": res["sec"], "error": res["error"]}
@@ -216,11 +274,32 @@ async def run(aisle_states=None, goal="GOAL", rebuild=False, on_event=None, on_j
             on_event("info", f"작업자 {n}명이 창고를 걸어 다닙니다")
             for _ in range(25):                     # 작업자 에셋이 렌더러에 들어갈 때까지
                 await omni.kit.app.get_app().next_update_async()
+            lap("작업자 놓기")
 
         capture.set_gating(True)                    # 주행 중에는 Cosmos 카메라 렌더 갱신을 끄고, 사진 찍을 때만 켠다
+        lap("주행 시작 직전")
+        if DIAG:
+            fps_task = asyncio.ensure_future(_fps_log(on_event, DIAG_FPS_SEC))
         ok = await nav.drive_to(goal, on_checkpoint=None if mode == "lidar_only" else on_checkpoint,
                                 on_event=on_event)
+        if fps_task is not None:
+            fps_task.cancel()
         status["ok"] = ok
+        if not ok and status.get("cosmos_down"):
+            await _wait_real(FAIL_RESET_DELAY_SEC)       # 연결 끊김 말풍선은 이미 떠 있다. 정지 요청은 우리가 낸 것이라 nav 를 보지 않고 기다린다
+        elif not ok and not nav.stop_requested:
+            # 목적지에 가지 못하고 끝났다 (갈 길이 모두 막힘 등): 말풍선으로 알리고 잠시 보여 준 뒤 정리한다
+            # (출발점으로 되돌리는 것은 아래 finally 의 _stop_and_reset). 사용자가 정지를 눌렀으면 알리지 않고 바로 정리한다
+            why = status.get("fail_reason") or ""
+            if "모두 막혔" in why:
+                why = "갈 수 있는 통로가 모두 막혔습니다"
+            elif "계속 막혀" in why:
+                why = "길이 계속 막혀 있어 더 갈 수 없습니다"
+            else:
+                why = "안전을 위해 멈췄습니다"
+            _bubble(lambda b: b.show(False, "목적지에 도착하지 못했습니다", f"{why}\n잠시 뒤 처음 위치로 돌아갑니다"))
+            on_event("info", f"목적지에 도착하지 못했습니다 → {FAIL_RESET_DELAY_SEC:g}초 뒤 출발점으로 돌아갑니다")
+            await _wait_real(FAIL_RESET_DELAY_SEC, nav)
         if ok:
             # 도착한 뒤 바로 바꾸지 않고 3초(실제 시간) 뒤에 위에서 보기로 바꿔 지나온 경로와 지점 이름을 보여 준다
             await _wait_real(ARRIVE_VIEW_DELAY_SEC, nav)
@@ -257,6 +336,10 @@ async def run(aisle_states=None, goal="GOAL", rebuild=False, on_event=None, on_j
         dynamic_events.stop()                       # 작업자를 숨긴다
         try:
             await _stop_and_reset()                 # 플레이가 끝나면(도착·정지·실패) 정지 버튼을 누른 것처럼 멈추고 AMR 을 출발점으로
+        except Exception:
+            pass
+        try:
+            perf_mode.set_on(False)                 # 멈춘 뒤에 성능 모드를 끈다 (물리 설정은 멈춘 상태에서만 되돌릴 수 있다)
         except Exception:
             pass
     status["done"] = True

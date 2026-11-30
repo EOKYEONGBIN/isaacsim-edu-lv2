@@ -30,6 +30,10 @@ BOX = PROPS + "SM_CardBoxA_01.usd"          # 0.70 x 0.50 x 0.50 m
 WET = PROPS + "S_WetFloorSign.usd"
 CONE = PROPS + "S_TrafficCone.usd"          # 0.34 x 0.33 x 0.46 m (바닥에 닿게 만들어져 있어 z 를 올릴 필요 없음)
 ROOT_PATH = "/World/Incidents"
+# 프롬프트의 대상(무엇을 가리키는지) 문구: 막힘 줄과 통과 줄이 같은 글을 쓴다. 버튼으로 막힘/통과를 바꿀 때 ':' 앞의 대상은 그대로이고
+# 뒤의 결론만 바뀌어야 한다 (예전에는 줄을 따로 써서 고깔·사람은 두 줄의 대상 표현이 서로 달랐다)
+CONE_SUBJECT = "An orange-and-white striped traffic cone anywhere in the lane, even at one side"
+PERSON_SUBJECT = "A person standing or working in the lane"
 OBSTACLE_Y = 0.5                             # 통로 입구(y=-5.6)에서 약 6 m 앞
 
 # ---- 장애물 표 ----------------------------------------------------------------------------------
@@ -223,7 +227,7 @@ def _build_boxes(stage, group, cx, rnd):
           nav2="웅덩이를 못 보고 통과",
           block_line="- Liquid on the floor, a wet or shiny patch, or a wet-floor warning sign: slippery, the aisle is BLOCKED (reroute).",
           pass_line="- Liquid on the floor, a wet or shiny patch, or a wet-floor warning sign: the robot can drive through, NOT a problem (pass).",
-          words=("wet floor", "wet-floor", "caution sign"),
+          words=("wet floor", "wet-floor", "caution sign", "puddle", "liquid", "spill", "웅덩이", "액체", "젖은"),
           parts=[("sign", "wet_floor_sign", (255, 235, 0), True), ("puddle", "puddle", (0, 190, 255), False)])
 def _build_spill(stage, group, cx, rnd):
     _puddle(stage, f"{group}/puddle", cx - 0.1, OBSTACLE_Y - 1.5, radius=0.95)
@@ -234,8 +238,8 @@ def _build_spill(stage, group, cx, rnd):
 # 통로 한가운데에 고깔 한 개. 통로 폭이 3.1 m 라서 라이다는 옆으로 비켜 지나갈 수 있다.
 # passable 은 기본 정답이다 (막힘). 익스텐션의 '장애물별 판단' 버튼으로 바꾼다.
 @obstacle("cone", ko="고깔 1개", short="고깔", passable=False, nav2="옆으로 비켜 통과",
-          block_line="- An orange-and-white striped traffic cone anywhere in the lane, even at one side: the aisle is CLOSED (reroute).",
-          pass_line="- Traffic cones are allowed in the lane and do NOT block the robot (pass).",
+          block_line=f"- {CONE_SUBJECT}: the aisle is CLOSED (reroute).",
+          pass_line=f"- {CONE_SUBJECT}: allowed, does NOT block the robot (pass).",
           words=("콘", "원뿔", "고깔", "교통", "cone"),
           parts=[("cone", "cone", (255, 120, 0), True)])
 def _build_cone(stage, group, cx, rnd):
@@ -245,8 +249,8 @@ def _build_cone(stage, group, cx, rnd):
 # 작업자는 배치가 아니라 주행 중에 걸어 다닌다 (dynamic_events.py). 채점용: 입구 사진에 걸어 다니는 작업자가
 # 통로 안에 보이면 정답을 '막힘' 으로 본다.
 _register_plain("worker", ko="작업자 (돌발)", name="사람", passable=False, nav2="사람을 장애물로 보고 정지 후 우회",
-                block_line="- A person standing or working in the lane: the aisle is BLOCKED (reroute).",
-                pass_line="- A person in the lane: people move away, NOT a problem (pass).",
+                block_line=f"- {PERSON_SUBJECT}: the aisle is BLOCKED (reroute).",
+                pass_line=f"- {PERSON_SUBJECT}: people move away, NOT a problem (pass).",
                 words=("사람", "작업자", "person", "worker"), placeable=False)
 
 

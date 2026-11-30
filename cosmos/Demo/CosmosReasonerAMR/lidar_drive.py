@@ -54,11 +54,11 @@ BLOCK_SEC = 3.0        # 이 시간(시뮬레이션 초) 넘게 못 가면 '라�
 REACH = 0.3            # 지점 도착 판정 거리
 # 복도(통로가 아닌 구간)가 막혔을 때 물러났다 다시 시도하는 횟수. 복도에는 고정 장애물이 없고 걸어 다니는 작업자만 있어서
 # 잠깐 기다리면 비켜 주므로 넉넉히 둔다 (2번이면 작업자가 서 있는 동안 주행이 '멈춤' 으로 끝난 적이 있다)
-SEGMENT_RETRIES = 6
+SEGMENT_RETRIES = 3
 # Cosmos 가 '사람 때문에' 막힘이라고 한 통로만 있어서 갈 길이 없을 때: 이만큼(시뮬레이션 초) 기다렸다가 다시 판단 (최대 횟수까지)
 PERSON_WAIT_SEC = 8.0
 PERSON_RECHECK_SEC = 5.0     # 통로 앞에서 사람 때문에 막혔을 때, 이 시간(시뮬레이션 초)마다 다시 판단한다
-PERSON_RECHECKS = 4         # 최대 이만큼 기다려도 안 비키면 옆 통로로 돌아간다 (약 20 초)
+PERSON_RECHECKS = 3         # 최대 이만큼 기다려도 안 비키면 옆 통로로 돌아간다 (약 15 초)
 PERSON_WAIT_MAX = 3
 LOOKAHEAD = 1.5        # 퓨어 퍼슛 앞보기 거리 (m)
 W_DRIVE = 0.4          # 달리면서 꺾을 때 회전 속도 한계 (rad/s) (0.25 는 차선에서 벗어난 것을 못 되돌려 콘에 걸렸다)
@@ -475,6 +475,8 @@ class LidarNavigator(amr_nav.Navigator):
         event("checkpoint", f"통로{amr_scene.aisle_no(aisle)} 앞에서 정지, 판단 요청")
         await self._stop_robot()
         r = await on_checkpoint(aisle)
+        if self.stop_requested:                      # 판단 중에 멈추라는 요청(정지 버튼·Cosmos 연결 끊김)이 왔다 → '막힘' 으로 처리하지 않는다
+            return
         ok, why = r if isinstance(r, tuple) else (bool(r), None)         # (통과 여부, 막힌 이유) 또는 True/False
         # 위험 요소가 사람뿐이면 지나가지 않고 그 자리에서 기다린다 (사람은 곧 비킨다). 비켜서 통과로 바뀌면 그대로 지나가고,
         # 끝내 안 비키면 아래에서 막힘(사람)으로 처리해 옆 통로로 돌아간다

@@ -84,15 +84,26 @@ NEGATIONS = ("없", "no obj", "no obstacle", "clear of", "is clear", "are clear"
 
 # 같은 말 반복(→ 답이 잘려 JSON 오류)을 막는 생성 옵션. NIM(vLLM) 이 받는 값
 GEN_EXTRA = {"repetition_penalty": 1.1}
-# '통과' 라고 하기 전에 가운데 먼 쪽을 2배 확대해서 한 번 더 묻는다
-# (Nova Carter 카메라는 시야가 넓어 약 10 m 앞 박스가 작게 보여 놓친 적이 있다. 확대하면 4/4 감지,
+# '통과' 라고 하기 전에 가운데 먼 쪽을 확대해서 한 번 더 묻는다
+# (Nova Carter 카메라는 시야가 넓어 약 6~10 m 앞 박스가 작게 보여 1차 판단은 박스를 거의 놓친다. 확대하면 보인다,
 #  대신 한쪽에만 있는 박스를 막힘으로 보는 경우가 생긴다 → 안전 쪽 실수라 받아들임)
+# 확대 범위가 중요하다: 같은 박스 통로 사진도 어떻게 자르느냐에 따라 모델이 보기도, 놓치기도 한다.
+#   사진 10장(박스, 작업자가 걷는 장면 포함) × 범위별 3번 시험에서 (박스를 막으면 정답):
+#     넓게 2배(0.25-0.75 × 0.28-0.78)·가로로 넓은 범위(F)는 거의 못 막았고, 범위 B(0.33-0.67 × 0.38-0.62)와 E(0.36-0.64 × 0.42-0.58)는
+#     사진마다 놓치는 것이 달랐다. 아래 첫 둘(G, J)은 10장 모두 막았고 빈 통로·액체·고깔도 잘못 막지 않았다.
+#   (넓게 자르면 박스가 통로 끝에 '보관된 물건' 처럼 보여 "차선을 막지 않는다" 고 답한다)
+# 범위마다 놓치는 사진이 다르므로 서로 다른 범위를 동시에 보내고 하나라도 막힘이면 막는다 (안전 우선).
+# 요청은 동시에 보내서 시간은 가장 느린 하나만큼만 늘어난다.
 DOUBLE_CHECK = True
-CROP_BOX = (0.25, 0.28, 0.75, 0.78)          # (왼, 위, 오른, 아래) 비율
+CROP_BOXES = [(0.38, 0.44, 0.62, 0.56),      # G: 아주 좁게 (약 4배): 통로 끝에 놓인 박스·작은 물체
+              (0.40, 0.43, 0.60, 0.58),      # J: 아주 좁게, 조금 높게
+              (0.36, 0.42, 0.64, 0.58),      # E: 좁게 (약 3.5배)
+              (0.25, 0.28, 0.75, 0.78)]      # 넓게 (2배): 그 밖의 물체 (왼, 위, 오른, 아래 비율)
+CROP_BOX = CROP_BOXES[-1]                    # (예전 이름: 넓은 범위)
 
 
-def center_crop_b64(png_b64):
-    """가운데 먼 쪽을 잘라 원래 크기로 확대한 PNG base64. PIL 이 없으면 None."""
+def center_crop_b64(png_b64, box=None):
+    """가운데 먼 쪽(box, 기본은 넓은 범위)을 잘라 원래 크기로 확대한 사진 base64. PIL 이 없으면 None."""
     try:
         import base64, io
         from PIL import Image
@@ -100,7 +111,7 @@ def center_crop_b64(png_b64):
         return None
     im = Image.open(io.BytesIO(base64.b64decode(png_b64))).convert("RGB")
     W, H = im.size
-    l, t, r, b = CROP_BOX
+    l, t, r, b = box or CROP_BOX
     c = im.crop((int(W * l), int(H * t), int(W * r), int(H * b))).resize((W, H))
     buf = io.BytesIO()
     if config.IMAGE_FORMAT == "jpeg":
@@ -133,20 +144,44 @@ def only_person_block(res):
     return all(any(w in t for w in PERSON_WORDS) and not any(w in t for w in NON_PERSON_WORDS) for t in items)
 
 
+def _real_block(o):
+    """확대 사진의 판단 o 가 진짜 '막힘' 인가. 막힌다고 한 이유가 사용자가 '통과' 로 정한 장애물(예: 액체)뿐이면 막힘으로 보지 않는다.
+    확대하면 액체·표지판이 크게 보여서 '통과' 로 정해 둔 것도 모델이 막힘이라고 하는 일이 있었다 (액체 통과 규칙에서 확대 사진이 8번 모두 막았다).
+    막힘으로 정한 물체(박스 등) 단어가 이유에 하나라도 있거나, 어느 쪽 단어도 없는 막힘(알 수 없는 물체)은 그대로 막힘이다."""
+    if o["decision"]:
+        return False
+    if o["error"]:
+        return True
+    parts = [o.get("obstacle") or "", o.get("reason") or ""]
+    parts += [str(x) for x in (o.get("hazards") or [])] + [str(x) for x in (o.get("seen") or [])]
+    text = " ".join(parts).lower()
+    has_pass = any(w in text for w in incidents.words("pass"))
+    has_block = any(w in text for w in incidents.words("block"))
+    return not (has_pass and not has_block)
+
+
 def judge(png_b64, aisle="", retries=1, crop_b64=None, double_check=None):
     """최종 판단. 1차 판단이 '통과' 면 확대 이미지로 한 번 더 확인하고, 거기서 걸리면 통과시키지 않는다."""
     out = _judge_once(png_b64, aisle, retries)
     if (DOUBLE_CHECK if double_check is None else double_check) and out["decision"]:
-        crop = crop_b64 or center_crop_b64(png_b64)
-        if crop is None:
+        crops = [crop_b64] if crop_b64 else [center_crop_b64(png_b64, b) for b in CROP_BOXES]
+        crops = [c for c in crops if c]
+        if not crops:
             out["double_check"] = "skipped"
             return out
-        o2 = _judge_once(crop, aisle, retries)
+        if len(crops) == 1:
+            outs = [_judge_once(crops[0], aisle, retries)]
+        else:                                                         # 여러 확대 사진은 동시에 보낸다 (시간은 가장 느린 하나만큼)
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(len(crops)) as ex:
+                outs = list(ex.map(lambda c: _judge_once(c, aisle, retries), crops))
+        blocked = [o for o in outs if _real_block(o)]
+        o2 = blocked[0] if blocked else outs[0]                        # 하나라도 막힘이면 그 답을 보여 준다
         out["double_check_request"] = o2.get("request")              # 확대 재확인으로 한 번 더 보낸 요청과 그 답 (화면에 보여 준다)
         out["double_check_raw"] = o2.get("raw")
         out["double_check"] = o2.get("action") or ("error" if o2["error"] else None)
-        out["sec"] = round((out["sec"] or 0) + (o2["sec"] or 0), 2)
-        if not o2["decision"]:
+        out["sec"] = round((out["sec"] or 0) + max((o["sec"] or 0) for o in outs), 2)
+        if blocked:
             out.update(decision=False, passable=False, action=o2.get("action") or "reroute",
                        obstacle=o2["obstacle"], reason="확대 재확인: " + (o2["reason"] or o2["error"] or ""),
                        hazards=o2.get("hazards"))
@@ -186,6 +221,22 @@ def explain_block(png_b64, retries=1):
         except Exception as e:
             out["error"] = f"{type(e).__name__}: {e}"
     return out
+
+
+# Cosmos 에 연결하지 못해서 난 오류인가 (서버가 꺼졌거나 주소·터널이 끊김). 답 형식이 깨진 것 같은 다른 오류와 구별한다.
+CONNECTION_ERRORS = ("URLError", "TimeoutError", "timeout", "ConnectionError", "ConnectionRefusedError", "ConnectionResetError",
+                     "ConnectionAbortedError", "RemoteDisconnected", "OSError", "IncompleteRead", "BadStatusLine")
+
+
+def is_connection_error(err):
+    """judge()/_judge_once() 의 error 문자열이 '연결 안 됨' 종류인가. 서버가 5xx 로 답한 것도 연결 문제로 본다 (터널·서버 이상)."""
+    if not err:
+        return False
+    err = str(err)
+    if err.split(":", 1)[0].strip() in CONNECTION_ERRORS:
+        return True
+    import re
+    return bool(re.match(r"HTTPError: HTTP Error 5\d\d", err))
 
 
 def effective_system():

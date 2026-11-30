@@ -1,10 +1,11 @@
 [package]
 version = "0.1.0"
 title = "Cosmos Reasoner AMR"
-description = "AMR front camera -> Cosmos3 Nano Reasoner decides if an aisle is pass or reroute."
-category = "Robotics"
+description = "AMR aisle judgement with Cosmos3 Nano Reasoner (pass or reroute)."
+category = "cosmos"
 keywords = ["amr", "cosmos", "reasoner", "warehouse", "aisle"]
 authors = ["azwell"]
+icon = "data/icon.png"
 
 [dependencies]
 "omni.ui" = {}

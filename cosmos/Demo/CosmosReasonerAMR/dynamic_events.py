@@ -31,8 +31,10 @@ STRIDE = 1.5                 # 한 주기(두 걸음)에 걷는 거리 m
 KEEP_OUT_START = 4.0         # 주행 시작 때 로봇 시작점에서 이만큼은 비워 둔다
 # 작업자 주변 '센서 구역': 로봇이 R_SENSE 안에 들어오면 로봇의 위치·속도로 가장 가까워질 때를 미리 계산하고,
 # 그 거리가 R_SAFE 보다 작으면 비켜 걷는다 (옆으로 비킴 → 로봇이 앞에서 오면 돌아서 반대로 → 뒤에서 오면 서둘러 앞으로).
-# R_HARD 안으로 들어오면 로봇에서 멀어지는 쪽으로 직접 밀어낸다. 로봇 반폭(0.58)+작업자 반경(0.3)+여유
-R_SENSE, R_SAFE, R_HARD = 3.5, 1.7, 1.25
+# R_HARD 안으로 들어오면 로봇에서 멀어지는 쪽으로 직접 밀어낸다. 로봇 반폭(0.365)+작업자 반경(0.3)+여유
+# (예전 3.5 / 1.7 / 1.25 는 통로 안에서 작업자가 옆으로 움직일 수 있는 폭(±1.0 m)보다 커서, 박스와 멈춰 선 로봇 사이에 낀 작업자가
+#  비킬 자리가 없어 제자리에서 왔다 갔다 하며 떨었다. 줄여서 로봇 옆으로 지나갈 수 있게 한다)
+R_SENSE, R_SAFE, R_HARD = 2.5, 1.0, 0.8
 P_SENSE, P_SAFE, P_HARD = 2.8, 1.1, 0.9   # 작업자끼리: 살피는 거리 / 비키는 거리 / 맞닿기 직전 (로봇보다 가깝게 지나가도 된다)
 S_BEHIND = 1.5               # 길 시작점 뒤로 이만큼까지는 음수 s 로 서 있을 수 있다 (모퉁이에서 위치가 튀지 않게)
 OBS_R = 0.45                # 박스·표지판 하나를 원으로 본 반경 m
@@ -91,7 +93,7 @@ def _set_edge(w, a, b):
     L = math.hypot(bx - ax, by - ay)
     w.update(a=a, b=b, L=L, u=((bx - ax) / L, (by - ay) / L))
     vertical = abs(bx - ax) < 1e-6                        # 통로 쪽(세로) 길은 좁다 (통로 반폭 약 1.55 m)
-    w["lim"] = 1.0 if vertical else 1.3
+    w["lim"] = 1.15 if vertical else 1.3                  # 통로 반폭 1.55 m - 작업자 반경 0.3 m 에 여유
     rnd = _st()["rng"]
     w["lat_t"] = rnd.uniform(-w["lim"], w["lim"]) * 0.8
 
@@ -399,11 +401,17 @@ def _move(w, dt, rx, ry, rvx, rvy, rnd, now):
     if _st().get("obs") and now - w["obs_t"] > 1.5:
         ahead = _obstacle_ahead(w)
         if ahead is not None:                                           # 앞에 물체: 부딪히기 전에 돌아서 간다
-            _reverse(w)
-            w["obs_t"] = now
-            ux, uy = w["u"]
-            nx, ny = -uy, ux
-            lat_t = w["lat"]
+            if now - w["turn_t"] < 3.0:
+                # 방금 돌아선 참이다(로봇 때문에 돌아서서 박스 쪽으로 오게 된 경우): 또 돌아서면 박스와 로봇 사이에서 왔다 갔다 하므로
+                # 3 초는 제자리에 멈춰 서서 로봇이 비키거나 길이 열리길 기다린다
+                speed_f = 0.0
+            else:
+                _reverse(w)
+                w["obs_t"] = now
+                w["turn_t"] = now                                       # 돌아서기 쿨다운은 로봇 때문이든 물체 때문이든 같이 센다
+                ux, uy = w["u"]
+                nx, ny = -uy, ux
+                lat_t = w["lat"]
     if dist < R_SENSE:
         # 지금 속도로 계속 가면 3초 안에 언제 가장 가까워지고, 그때 거리는 얼마인가
         dvx, dvy = ux * w["speed"] - rvx, uy * w["speed"] - rvy
@@ -417,11 +425,23 @@ def _move(w, dt, rx, ry, rvx, rvy, rnd, now):
                 shift = (cx * nx + cy * ny) / closest * (R_SAFE - closest + 0.2)
             else:
                 shift = (R_SAFE + 0.2) * (1.0 if w["lat"] >= 0 else -1.0)
+            # 비키는 쪽(왼/오른)은 로봇이 가까운 동안 바꾸지 않는다: 프레임마다 좌우가 뒤집혀서 덜덜 떨렸다
+            side = w.get("avoid_side", 0.0)
+            if side and now - w.get("avoid_t", -99.0) < 1.0:
+                shift = abs(shift) * side
+            else:
+                w["avoid_side"] = 1.0 if shift >= 0 else -1.0
+            w["avoid_t"] = now
             lat_t = _clamp(w["lat"] + shift, -w["lim"], w["lim"])
-            lat_rate = 2.0
+            w["lat_t"] = lat_t                                        # 비킨 자리를 목표로 기억해 둔다 (로봇이 지나가기 전에 원래 자리로 돌아가려다 다시 부딪혀 떨지 않게)
+            lat_rate = 1.5
+            sep_after = (dx * nx + dy * ny) + (lat_t - w["lat"])      # 비킨 뒤 로봇과의 옆 간격 (부호 있음)
+            can_pass = abs(sep_after) >= R_SAFE - 0.05                # 옆으로 비키면 로봇 옆을 지나갈 틈이 되는가
             if robot_ahead > 0:                                       # 2) 로봇이 앞에서 다가온다
-                if dist < 2.6 and now - w["turn_t"] > 3.0:
-                    _reverse(w)                                       #    돌아서 반대로 걷는다
+                if can_pass:
+                    speed_f = 0.6                                     #    틈이 있으면 돌아서지 않고 천천히 비켜 지나간다
+                elif dist < 2.6 and now - w["turn_t"] > 3.0:
+                    _reverse(w)                                       #    틈이 없으면 돌아서 반대로 걷는다
                     w["turn_t"] = now
                     ux, uy = w["u"]
                     nx, ny = -uy, ux
@@ -433,7 +453,7 @@ def _move(w, dt, rx, ry, rvx, rvy, rnd, now):
     robot_lat = lat_t
     lat_t, speed_f, ppush, waiting = _peer_avoid(w, ux, uy, nx, ny, lat_t, speed_f)    # 다른 작업자 피하기
     if lat_t != robot_lat:
-        lat_rate = max(lat_rate, 1.6)
+        lat_rate = max(lat_rate, 1.3)
     w["wait"] = w.get("wait", 0.0) + dt if waiting else 0.0
     if w["wait"] > 2.0 and now - w["turn_t"] > 3.0:                   # 2 초 넘게 막혀 있으면 돌아서 간다
         _reverse(w)

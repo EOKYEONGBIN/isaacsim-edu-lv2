@@ -65,6 +65,14 @@ def normalize_url(text):
 # 2. 환경 구성의 항목 이름(목적지 선택·장애물 배치·작업자 걸어 다니기·Cosmos 판단 사용)을 같은 목록처럼 보이게 하는 글씨 모양
 LIST_LABEL = {"font_size": 18, "color": 0xFFFFFFFF}
 LIST_ROW_H = 30                                   # 큰 글씨가 들어가는 줄 높이
+# 주행 중 회색 막이 덮는 높이(픽셀). '2. 환경 구성' 에서 목적지 선택·장애물 배치(제목+드롭다운)·작업자 줄까지만 덮는다:
+#   줄 높이 30 + 28 + 44 + 30 + 줄 사이 간격 4 × 3. 줄 높이를 바꾸면 같이 고친다
+ENV_COVER_H = LIST_ROW_H + (LIST_ROW_H - 2) + 44 + LIST_ROW_H + 4 * 3
+# 규칙(System) 칸에서 막을 시작하는 위치: 안내 글 18 + 간격 4 + 막힘/통과 버튼 26 + 간격 4. 그 아래(글자 수·프롬프트 글·고정 형식)만 덮고
+# 막힘/통과 색 버튼은 덮지 않는다 (주행 중에도 어떤 장애물을 어떻게 판단시켰는지 색으로 바로 보이게)
+RULE_COVER_TOP = 18 + 4 + 26 + 4
+RULE_HELP_TEXT = "Cosmos 가 이 장애물을 어떻게 판단할지 설정하세요. (버튼을 누르면 프롬프트가 바뀝니다)"   # 규칙 버튼 위 안내 글
+RULE_HELP_BUSY = "주행 중에는 바꿀 수 없습니다"                                                          # 주행 중에는 이 글로 바뀐다
 
 GREEN = 0xFF4CC26E
 RED = 0xFF4A4AE0
@@ -145,9 +153,17 @@ class AmrAisleExtension(omni.ext.IExt):
                     with ui.HStack(height=24, spacing=4):
                         ui.Spacer(width=6)
                         ui.Label("IP 주소", width=50)
-                        self._url_field = ui.StringField()
+                        with ui.ZStack():
+                            self._url_field = ui.StringField()
+                            # 비어 있을 때만 보이는 회색 안내 글 (StringField 에는 placeholder 가 없어 위에 겹쳐 둔다. 마우스는 아래 입력칸으로 통과한다)
+                            with ui.HStack():
+                                ui.Spacer(width=6)
+                                self._url_hint = ui.Label("IP 주소를 입력하세요", alignment=ui.Alignment.LEFT_CENTER,
+                                                          style={"color": 0xFF808080}, enabled=False)
                         self._url_field.model.set_value(url_to_ip(self._m["amr_config"].NIM_URL))
                         self._url_field.model.add_end_edit_fn(lambda _m: self._on_apply_url())   # Enter 로도 적용
+                        self._url_field.model.add_value_changed_fn(lambda m: self._refresh_url_hint())
+                        self._refresh_url_hint()
                         ui.Button("적용", width=50, clicked_fn=self._on_apply_url)
                         ui.Spacer(width=4)
                     with ui.HStack(height=24, spacing=6):
@@ -240,8 +256,9 @@ class AmrAisleExtension(omni.ext.IExt):
                                                         self._prompt_body = ui.VStack(spacing=4)
                                                         with self._prompt_body:
                                                             aj = self._m["aisle_judge"]
-                                                            ui.Label("Cosmos 가 이 장애물을 어떻게 판단할지 설정하세요. (버튼을 누르면 프롬프트가 바뀝니다)",
-                                                                     height=18, word_wrap=True, style={"color": GRAY, "font_size": 13})
+                                                            # 안내 글: 주행 중에는 '바꿀 수 없습니다' 로 바뀐다 (회색 막 바깥이라 막에 가려지지 않고, 색 버튼 위에 있다. 강조하지 않는 회색 글씨)
+                                                            self._rule_help = ui.Label(RULE_HELP_TEXT, height=18, word_wrap=True,
+                                                                                       style={"color": GRAY, "font_size": 13})
                                                             self._rule_btns = {}
                                                             with ui.HStack(height=26, spacing=4):
                                                                 for k in self._m["incidents"].rule_keys():
@@ -252,11 +269,10 @@ class AmrAisleExtension(omni.ext.IExt):
                                                             self._prompt_field = ui.StringField(multiline=True, height=ui.Pixel(115))
                                                             self._prompt_field.model.set_value(aj.PROMPT_TEXT)
                                                             ui.Label(aj.FORMAT_TAIL, word_wrap=True, style={"color": 0xFF8C8C8C, "font_size": 12})        # 고정 형식: 고칠 수 없고 항상 입력 칸 아래에 보인다
-                                                        self._prompt_cover = ui.ZStack(visible=False)
+                                                        self._prompt_cover = ui.VStack(visible=False)
                                                         with self._prompt_cover:
-                                                            ui.Rectangle(style={"background_color": 0xB0303030, "border_radius": 4})
-                                                            self._prompt_cover_lbl = ui.Label("", alignment=ui.Alignment.CENTER,
-                                                                                              style={"color": 0xFFE0E0E0, "font_size": 15})
+                                                            ui.Spacer(height=ui.Pixel(RULE_COVER_TOP))                 # 막힘/통과 색 버튼은 덮지 않는다
+                                                            ui.Rectangle(style={"background_color": 0xD8303030, "border_radius": 4})   # 글자는 더 어둡게
                                         # 질문(User): 사진과 함께 가는 질문. 규칙(System)과 따로 보여 주고 고칠 수 없다
                                         self._question_frame = ui.VStack(spacing=4)
                                         with self._question_frame:
@@ -265,12 +281,12 @@ class AmrAisleExtension(omni.ext.IExt):
                                                 ui.Spacer(width=16)                                   # 제목보다 한 단계 안쪽으로 (Tab 들여쓰기)
                                                 ui.Label(aj.USER_TEXT.replace("{aisle}", "<통로 글자>"), word_wrap=True,
                                                          style={"color": 0xFF8C8C8C, "font_size": 12})
-                            # 주행 중에는 반투명 회색 막으로 덮어 비활성 상태가 눈에 띄게 한다
-                            self._env_cover = ui.ZStack(visible=False)
+                            # 주행 중에는 반투명 회색 막으로 덮어 비활성 상태가 눈에 띄게 한다. 목적지·장애물 배치·작업자 줄만 덮고
+                            # (Cosmos 규칙의 막힘/통과 색 버튼은 덮지 않는다), 막 위에 안내 글은 올리지 않는다 ('3. 실행하기' 의 상태 줄이 알려 준다)
+                            self._env_cover = ui.VStack(visible=False)
                             with self._env_cover:
-                                ui.Rectangle(style={"background_color": 0xB0303030, "border_radius": 4})
-                                ui.Label("주행 중에는 바꿀 수 없습니다", alignment=ui.Alignment.CENTER,
-                                         style={"color": 0xFFE0E0E0, "font_size": 15})
+                                ui.Rectangle(height=ui.Pixel(ENV_COVER_H), style={"background_color": 0xB0303030, "border_radius": 4})
+                                ui.Spacer()
 
                     with ui.CollapsableFrame("3. 실행하기", height=0):
                         with ui.VStack(spacing=4):
@@ -308,15 +324,6 @@ class AmrAisleExtension(omni.ext.IExt):
                                     self._speed_combo.model.add_item_changed_fn(lambda *_: self._on_speed_changed())
                                 self._speed_cover = ui.Rectangle(style={"background_color": 0xB0303030, "border_radius": 4},
                                                                  visible=False)
-                            # 성능 모드: 프레임이 낮은 PC·VM 에서 켠다 (반사·AO·반투명을 끄고 뷰포트 해상도를 낮춘다)
-                            with ui.HStack(height=22, spacing=4):
-                                ui.Label("성능 모드 (프레임이 낮을 때)", width=0, height=22, alignment=ui.Alignment.V_CENTER)
-                                with ui.VStack(width=18):
-                                    ui.Spacer(height=SAVE_CHECK_TOP)
-                                    self._perf_check = ui.CheckBox(width=18, height=18)
-                                self._perf_check.model.set_value(self._m["perf_mode"].is_on())
-                                self._perf_check.model.add_value_changed_fn(lambda m: self._on_perf_changed(m.as_bool))
-                                ui.Spacer()
                             with ui.HStack(height=38, spacing=6):
                                 self._play_btn = ui.Button("", clicked_fn=self._on_drive)
                                 self._stop_btn = ui.Button("", width=120, clicked_fn=self._on_stop)
@@ -683,13 +690,12 @@ class AmrAisleExtension(omni.ext.IExt):
         else:
             self._log("info", f"배속: {v:g}배")
 
-    def _on_perf_changed(self, on):
-        pm = self._m["perf_mode"]
-        if pm.set_on(on):
-            if on:
-                self._log("info", "성능 모드 ON: 반사·AO·반투명 끔, 뷰포트 해상도 %dx%d (Cosmos 사진은 그대로 1280x720)" % pm.VIEWPORT_RES)
-            else:
-                self._log("info", "성능 모드 OFF: 원래 화면 설정으로 되돌렸습니다")
+    def _refresh_url_hint(self):
+        """IP 주소 칸이 비어 있을 때만 회색 안내 글을 보인다."""
+        try:
+            self._url_hint.visible = not self._url_field.model.get_value_as_string().strip()
+        except Exception:
+            pass
 
     def _rules_text(self):
         """'박스 막힘, 고깔 통과' 처럼 지금의 장애물별 판단을 한 줄로."""
@@ -701,7 +707,14 @@ class AmrAisleExtension(omni.ext.IExt):
         for k, btn in self._rule_btns.items():
             blocked = inc.get_rule(k) == "block"
             btn.text = f"{inc.OBSTACLES[k]['name']}: {'막힘' if blocked else '통과'}"
-            btn.style = {"background_color": 0xFF4A4A9A if blocked else 0xFF4C8C3A, "color": 0xFFFFFFFF}
+            if getattr(self, "_busy", False):
+                # 주행 중: 눌러서 바꿀 수는 없지만(비활성) 색은 더 선명하게, 테두리까지 둘러 어떤 판단으로 달리는지 한눈에 보이게 한다.
+                # 비활성 버튼은 기본으로 흐려지므로 비활성 상태 스타일도 같은 색으로 지정한다
+                st = {"background_color": 0xFF3C3CE6 if blocked else 0xFF3CC450, "color": 0xFFFFFFFF, "font_size": 16,
+                      "border_width": 2, "border_color": 0xFFFFFFFF}
+                btn.style = {"Button": st, "Button:disabled": st}
+            else:
+                btn.style = {"background_color": 0xFF4A4A9A if blocked else 0xFF4C8C3A, "color": 0xFFFFFFFF}
 
     def _sync_prompt_field(self):
         """aisle_judge 의 프롬프트 글을 칸에 다시 채운다 (버튼·초기화처럼 코드가 글을 바꿨을 때)."""
@@ -754,10 +767,11 @@ class AmrAisleExtension(omni.ext.IExt):
         for name in ("_question_frame", "_quiet_row"):
             if hasattr(self, name):
                 getattr(self, name).visible = bool(self._cosmos_state)
-        msg = "주행 중에는 바꿀 수 없습니다" if self._busy else ""
-        self._prompt_body.enabled = not msg
-        self._prompt_cover.visible = bool(msg)
-        self._prompt_cover_lbl.text = msg
+        busy = bool(self._busy)
+        self._prompt_body.enabled = not busy
+        self._prompt_cover.visible = busy
+        self._rule_help.text = RULE_HELP_BUSY if busy else RULE_HELP_TEXT
+        self._refresh_rule_buttons()                              # 주행 중에는 막힘/통과 색 버튼을 더 선명하게 보여 준다
 
     def _update_cosmos_ui(self):
         on = self._cosmos_state
