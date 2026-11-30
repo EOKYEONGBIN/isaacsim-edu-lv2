@@ -22,6 +22,7 @@ Z = 0.03                # 바닥에서 띄우는 높이 m (바닥과 겹쳐 깜�
 CORNER_R = 1.6          # 모퉁이를 둥글게 도는 반지름 m
 STEP = 0.25             # 띠를 나누는 간격 m
 ALPHA = 0.60            # 로봇 가까운 곳의 불투명도
+REBUILD_EVERY = 3       # 띠 메쉬를 이 프레임 수에 한 번만 다시 만든다 (1 이면 매 프레임)
 COLOR = (0.10, 0.50, 1.00)
 FRAME_ID = "amr_path_ribbon"
 
@@ -185,6 +186,11 @@ def _tick(_e=None):
 def _show(vis, s, idx=-1):
     key = (idx, len(vis))
     if s["built"] != key:
+        # 띠는 몇 프레임에 한 번만 다시 만든다 (매 프레임 파이썬으로 메쉬를 새로 만들면 느린 PC 에서 프레임이 깎인다).
+        # 처음·비울 때·길이가 크게 달라질 때는 바로 만든다.
+        s["skip"] = s.get("skip", 0) + 1
+        if s["built"] is not None and vis and s["built"][1] and abs(s["built"][1] - len(vis)) < 8 and s["skip"] % REBUILD_EVERY:
+            return
         _build(vis)
         s["built"] = key
 

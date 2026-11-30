@@ -29,7 +29,7 @@ import omni.ui as ui
 PROJECT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 # 다시 읽을 프로젝트 모듈 (의존하는 쪽이 뒤에 오도록). 새 모듈을 만들면 여기에 꼭 넣는다
 # (lidar_drive 가 빠져 있어 amr_nav 를 고쳐도 라이다 주행은 예전 경로 계산을 계속 쓴 적이 있다)
-MODULES = ["amr_config", "cosmos_client", "amr_scene", "capture", "incidents", "dynamic_events", "amr_nav", "rtx_lidar", "lidar_drive",
+MODULES = ["amr_config", "cosmos_client", "amr_scene", "capture", "incidents", "dynamic_events", "amr_nav", "rtx_lidar", "perf_mode", "lidar_drive",
            "follow_cam", "bubble", "path_ribbon", "route_map", "aisle_judge", "run_aisle_demo", "data_gen"]
 
 DEFAULT_SPEED = 5.0      # 배속 메뉴의 기본값 (amr_scene.SIM_SPEEDS 중 하나)
@@ -121,6 +121,7 @@ class AmrAisleExtension(omni.ext.IExt):
             self._m["amr_scene"].stop_marker_anim()
             self._m["amr_scene"].set_sim_speed(1.0)
             self._m["dynamic_events"].remove_all()
+            self._m["perf_mode"].set_on(False)       # 켜 둔 성능 모드는 되돌린다
         except Exception:
             pass
         if getattr(self, "_watch_task", None):
@@ -307,6 +308,15 @@ class AmrAisleExtension(omni.ext.IExt):
                                     self._speed_combo.model.add_item_changed_fn(lambda *_: self._on_speed_changed())
                                 self._speed_cover = ui.Rectangle(style={"background_color": 0xB0303030, "border_radius": 4},
                                                                  visible=False)
+                            # 성능 모드: 프레임이 낮은 PC·VM 에서 켠다 (반사·AO·반투명을 끄고 뷰포트 해상도를 낮춘다)
+                            with ui.HStack(height=22, spacing=4):
+                                ui.Label("성능 모드 (프레임이 낮을 때)", width=0, height=22, alignment=ui.Alignment.V_CENTER)
+                                with ui.VStack(width=18):
+                                    ui.Spacer(height=SAVE_CHECK_TOP)
+                                    self._perf_check = ui.CheckBox(width=18, height=18)
+                                self._perf_check.model.set_value(self._m["perf_mode"].is_on())
+                                self._perf_check.model.add_value_changed_fn(lambda m: self._on_perf_changed(m.as_bool))
+                                ui.Spacer()
                             with ui.HStack(height=38, spacing=6):
                                 self._play_btn = ui.Button("", clicked_fn=self._on_drive)
                                 self._stop_btn = ui.Button("", width=120, clicked_fn=self._on_stop)
@@ -672,6 +682,14 @@ class AmrAisleExtension(omni.ext.IExt):
             self._log("info", f"배속 {v:g}배: 주행 중에는 바꿀 수 없어 다음 주행 시작 때 적용합니다")
         else:
             self._log("info", f"배속: {v:g}배")
+
+    def _on_perf_changed(self, on):
+        pm = self._m["perf_mode"]
+        if pm.set_on(on):
+            if on:
+                self._log("info", "성능 모드 ON: 반사·AO·반투명 끔, 뷰포트 해상도 %dx%d (Cosmos 사진은 그대로 1280x720)" % pm.VIEWPORT_RES)
+            else:
+                self._log("info", "성능 모드 OFF: 원래 화면 설정으로 되돌렸습니다")
 
     def _rules_text(self):
         """'박스 막힘, 고깔 통과' 처럼 지금의 장애물별 판단을 한 줄로."""
