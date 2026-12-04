@@ -1,0 +1,6 @@
+{
+  "model": "nvidia/cosmos3-nano-reasoner",
+  "messages": [{"role": "user", "content": "[이곳에 원하는 질문을 입력하세요.] (예) Who are you?)"}],
+  "max_tokens": 500,
+  "temperature": 0
+}

@@ -1,0 +1,27 @@
+{
+        "model": "nvidia/cosmos3-nano-reasoner",
+        "messages": [
+            {
+                "role": "system",
+                "content": "You are a helpful assistant."
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url":
+                            {
+                                "url": "https://assets.ngc.nvidia.com/products/api-catalog/phi-3-5-vision/example1b.jpg"
+                            }
+                    },
+                    {
+                        "type": "text",
+                        "text": "What is in this image?"
+                    }
+                ]
+            }
+        ],
+        "max_tokens": 256,
+        "stream": false
+    }

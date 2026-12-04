@@ -1,0 +1,7 @@
+{
+  "model": "nvidia/Cosmos3-Nano",
+  "prompt": "이곳에 원하는 프롬프트를 입력하세요. (예시 : A forklift in a warehouse, photorealistic)",
+  "size": "1024x1024",
+  "response_format": "b64_json",
+  "seed": 42
+}

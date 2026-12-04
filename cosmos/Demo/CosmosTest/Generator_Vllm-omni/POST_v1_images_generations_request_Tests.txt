@@ -1,0 +1,5 @@
+const b64 = pm.response.json().data[0].b64_json;
+pm.visualizer.set(
+  '<img style="max-width:100%" src="data:image/png;base64,{{img}}" />',
+  { img: b64 }
+);
