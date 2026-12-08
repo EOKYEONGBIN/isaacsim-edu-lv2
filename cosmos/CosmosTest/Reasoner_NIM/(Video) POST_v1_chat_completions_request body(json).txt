@@ -1,0 +1,30 @@
+{
+  "model": "nvidia/cosmos3-nano-reasoner",
+  "messages": [
+    {
+      "role": "system",
+      "content": "당신은 공장 안전 관제 AI 입니다. 보이는 것만 근거로 답합니다."
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "video_url",
+          "video_url": { "url": "[아래 URL 중 원하는 영상의 URL 을 이곳에 입력하세요]" }
+        },
+        {
+          "type": "text",
+          "text": "지게차가 블록 3개 이상을 싣고 있으면 위험입니다. 이 영상이 safe인지 unsafe인지 JSON으로만 답하세요: {\"verdict\": \"safe 또는 unsafe\", \"evidence\": \"근거 한 문장\"}"
+        }
+      ]
+    }
+  ],
+  "max_tokens": 512,
+  "temperature": 0,
+  "media_io_kwargs": { "video": { "fps": 4.0 } }
+}
+
+---------------------------------------------------------------------------------------------------------------------------------------
+지게차 과적재 영상 URL : https://huggingface.co/datasets/yangyayaa/Safe_and_Unsafe_Behaviours/resolve/main/data/3_te3.mp4
+지게차 안전운반 영상 URL: https://huggingface.co/datasets/yangyayaa/Safe_and_Unsafe_Behaviours/resolve/main/data/7_te1.mp4
+---------------------------------------------------------------------------------------------------------------------------------------
