@@ -225,6 +225,15 @@ class AmrAisleExtension(omni.ext.IExt):
                                             # 고를 때마다 바로 그 통로에 배치한다
                                             self._combo[a].model.add_item_changed_fn(
                                                 lambda _m, _i, aisle=a: self._on_combo_changed(aisle))
+                                # 장애물 위치 랜덤: 켜면 개수·위치·크기·방향이 통로 안에서 매번 달라진다 (기본 꺼짐 = 고정 배치, 주행 중에는 바꿀 수 없음)
+                                self._random_state = False
+                                with ui.HStack(height=LIST_ROW_H, spacing=6):
+                                    self._random_check = ui.CheckBox(width=20)
+                                    ui.Label("장애물 위치 랜덤", width=0, alignment=ui.Alignment.LEFT_TOP)
+                                    ui.Label("(켜면 배치할 때마다 개수·위치·크기가 달라집니다)", width=0, style={"color": GRAY, "font_size": 13},
+                                             alignment=ui.Alignment.LEFT_TOP)
+                                    ui.Spacer()
+                                self._random_check.model.add_value_changed_fn(lambda _m: self._on_random_toggle())
                                 # 작업자 3명이 주행 중 걸어 다닌다 (기본 꺼짐, 주행 시작 전에만 바꿀 수 있음)
                                 self._workers_state = False
                                 with ui.HStack(height=LIST_ROW_H, spacing=6):
@@ -641,14 +650,42 @@ class AmrAisleExtension(omni.ext.IExt):
             self._log("error", "주행 중에는 장애물을 바꿀 수 없습니다")
             return
         self._placed[aisle] = idx
-        self._m["incidents"].set_aisle(aisle, STATES[idx])
+        self._place_aisle(aisle, STATES[idx])
         self._log("info", f"통로{self._m['amr_scene'].aisle_no(aisle)}: {STATE_KO[STATES[idx]]}")
+
+    def _place_aisle(self, aisle, state):
+        """한 통로에 장애물을 배치한다. '장애물 위치 랜덤' 이 켜져 있으면 다양화 모드(incidents.VARIED)와 새 seed 로 놓는다."""
+        import random
+        inc = self._m["incidents"]
+        if not self._random_state:
+            inc.set_aisle(aisle, state)
+            return
+        old, inc.VARIED = inc.VARIED, True
+        try:
+            inc.set_aisle(aisle, state, seed=random.randrange(1 << 30))
+        finally:
+            inc.VARIED = old
+
+    def _on_random_toggle(self):
+        """체크를 켜거나 끄면 지금 놓인 장애물을 그 방식으로 다시 배치한다. 주행 중에는 바꿀 수 없다."""
+        want = self._random_check.model.get_value_as_bool()
+        if want == self._random_state:
+            return
+        if self._busy:
+            self._random_check.model.set_value(self._random_state)      # 원래 값으로 되돌림
+            self._log("error", "주행 중에는 장애물 위치를 바꿀 수 없습니다")
+            return
+        self._random_state = want
+        for a in AISLES:
+            if self._placed[a] != 0:                                    # 0 = 비움
+                self._place_aisle(a, STATES[self._placed[a]])
+        self._log("info", "장애물 위치 " + ("랜덤 ON: 배치할 때마다 달라집니다" if want else "랜덤 OFF: 고정 배치"))
 
     def _on_place(self):
         """드롭다운 값을 모두 장면에 배치한다 (무작위 버튼용)."""
         st = self._states_from_ui()
         for a, s_ in st.items():
-            self._m["incidents"].set_aisle(a, s_)
+            self._place_aisle(a, s_)
             self._placed[a] = STATES.index(s_)
         self._log("info", "배치: " + ", ".join(f"통로{self._m['amr_scene'].aisle_no(a)}={STATE_KO[s_]}" for a, s_ in st.items()))
 
@@ -870,7 +907,8 @@ class AmrAisleExtension(omni.ext.IExt):
                 task = asyncio.ensure_future(rd.run(st, goal=goal, on_event=self._log, on_judgement=on_judgement,
                                                     on_image=on_image, mode=mode,
                                                     dynamic=self._workers_state, save_data=save_data,
-                                                    on_block=self._show_lidar_block))
+                                                    on_block=self._show_lidar_block,
+                                                    keep_layout=self._random_state))      # 랜덤 배치는 놓은 그대로 주행 (다시 놓으면 위치가 바뀐다)
                 # 주행 중 상태 표시 (라이다가 본 앞 거리)
                 while not task.done():
                     await asyncio.sleep(0.3)

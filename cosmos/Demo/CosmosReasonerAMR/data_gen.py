@@ -116,7 +116,7 @@ async def _grab_front():
 # 물체 번호)와 '번호 → 물체 경로' 표를 준다. 우리가 놓은 물체(/World/Incidents/...)의 번호가 칠해진 픽셀의 최소~최대 좌표가 박스다.
 # (의미 이름표 + bounding_box_2d_tight 도 시도했지만, 창고 에셋이 이미 쓰는 이름표 수백 개만 돌려주고 우리가 중간에 붙인 이름표는
 #  인식하지 못했다. 이 방식은 이름표가 필요 없고, 다른 물체에 가려진 부분은 자동으로 빠진다.)
-LABEL_KEYS = ["image", "aisle_no", "state", "truth_passable", "label", "x_min", "y_min", "x_max", "y_max"]
+LABEL_KEYS = ["image", "aisle_no", "state", "truth_passable", "label", "x_min", "y_min", "x_max", "y_max", "rules"]   # rules: 만든 때의 장애물별 판단 (새 폴더만)
 COSMOS_KEYS = ["image", "aisle_no", "state", "truth_passable", "decision", "action", "seen", "obstacle", "reason", "confidence", "sec", "error"]
 BOX_COLORS = dict(incidents.box_colors(), person=(255, 80, 200))      # 장애물 색은 incidents.py 표에서, 작업자(person)만 여기서
 
@@ -254,10 +254,42 @@ class DriveRecorder:
         _write_csv(os.path.join(self.dir, "cosmos.csv"), COSMOS_KEYS, self.cosmos_rows)
 
 
-async def generate(n=24, seed=0, out_dir=None, progress=None, should_stop=None):
-    """무작위 장애물 배치로 사진 n 장과 정답 라벨을 만든다. 만든 폴더 경로를 돌려준다."""
+def _focal(k):
+    """앞 카메라 초점거리를 k 배로 (시야각이 달라진 사진). 바꾸기 전 값을 돌려준다 (복구용). 실패하면 None."""
+    try:
+        from pxr import UsdGeom
+        a = UsdGeom.Camera(omni.usd.get_context().get_stage().GetPrimAtPath(amr_scene.FRONT_CAM)).GetFocalLengthAttr()
+        v = a.Get()
+        a.Set(v * k)
+        return v
+    except Exception:
+        return None
+
+
+def _restore_focal(v):
+    if v is not None:
+        _focal_set(v)
+
+
+def _focal_set(v):
+    from pxr import UsdGeom
+    UsdGeom.Camera(omni.usd.get_context().get_stage().GetPrimAtPath(amr_scene.FRONT_CAM)).GetFocalLengthAttr().Set(v)
+
+
+async def generate(n=24, seed=0, out_dir=None, progress=None, should_stop=None,
+                   varied=False, states=None, mix_prob=0.25):
+    """무작위 장애물 배치로 사진 n 장과 정답 라벨을 만든다. 만든 폴더 경로를 돌려준다.
+    states     이 장애물만 뽑는다 (기본: incidents.STATES 전체). 예: ("cone",) — 규칙을 통과로 바꿔 두면 '통과 정답' 사진만 나온다
+    varied     True 면 학습용으로 크게 다양화한다: 장애물 개수·위치·크기(incidents.VARIED), 카메라 위치·각도·초점거리, 조명 0.45~1.6 배,
+               그리고 mix_prob 확률로 장애물 두 종류를 한 통로에 섞는다 (정답은 모두 통과 규칙일 때만 통과)
+    labels.csv 의 rules 열에는 그 사진을 만든 때의 장애물별 판단(예: boxes=block;spill=block;cone=pass;worker=pass)이 기록된다."""
     from PIL import Image
     rnd = random.Random(seed)
+    pool = tuple(states) if states else STATES
+    assert all(s in incidents.STATES for s in pool), f"states 는 {incidents.STATES} 중에서 골라야 합니다"
+    dx_r, dy_r, dyaw_r = (0.6, 0.8, 10.0) if varied else (DX, DY, DYAW)
+    light_r = (0.45, 1.6) if varied else LIGHT_RANGE
+    old_varied, incidents.VARIED = incidents.VARIED, bool(varied)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     out_dir = out_dir or os.path.join(ROOT, "datasets", f"aisle_random_{stamp}")
     os.makedirs(os.path.join(out_dir, "images"), exist_ok=True)
@@ -275,13 +307,23 @@ async def generate(n=24, seed=0, out_dir=None, progress=None, should_stop=None):
             if should_stop and should_stop():             # 중지 요청: 지금까지 만든 사진과 라벨만 남기고 끝낸다
                 break
             aisle = rnd.choice(list(amr_scene.AISLES))
-            state = rnd.choice(STATES)
+            state = rnd.choice(pool)
             layout_seed = seed * 100000 + i
-            dx, dy, dyaw = rnd.uniform(-DX, DX), rnd.uniform(-DY, DY), rnd.uniform(-DYAW, DYAW)
-            k = rnd.uniform(*LIGHT_RANGE)
+            dx, dy, dyaw = rnd.uniform(-dx_r, dx_r), rnd.uniform(-dy_r, dy_r), rnd.uniform(-dyaw_r, dyaw_r)
+            k = rnd.uniform(*light_r)
+            fk = rnd.uniform(0.88, 1.12) if varied else 1.0
+            # 섞기: 비움이 아닌 장애물에 다른 종류를 하나 더 (같은 종류는 이름이 겹쳐서 제외)
+            others = [s for s in incidents.STATES if s not in ("clear", state) and incidents.OBSTACLES[s]["build"]]
+            state2 = rnd.choice(others) if (varied and state != "clear" and others and rnd.random() < mix_prob) else None
             incidents.clear_all()
             incidents.set_aisle(aisle, state, seed=layout_seed)
+            if state2:
+                incidents.add_obstacle(aisle, state2, seed=layout_seed + 7)
+            truth_ok = incidents.passable_all([state, state2]) if state2 else incidents.passable(state)
+            state_name = f"{state}+{state2}" if state2 else state
+            rules = ";".join(f"{x}={incidents.get_rule(x)}" for x in incidents.rule_keys())
             amr_scene.set_robot_pose(amr_scene.AISLES[aisle] + dx, amr_scene.ENTRY_Y + dy, 90.0 + dyaw)
+            old_focal = _focal(fk) if fk != 1.0 else None
             _scale_lights(lights, k)
             await _frames(5)
             # Play 한 채로 찍는다: 사진(RGB)과 박스(물체 번호 이미지)가 같은 프레임에서 나온다. 예전처럼 Play 했다 멈춘 뒤 찍으면
@@ -295,12 +337,13 @@ async def generate(n=24, seed=0, out_dir=None, progress=None, should_stop=None):
                 raise RuntimeError("카메라 사진을 가져오지 못했습니다")
             boxes = _read_boxes(seg, rgb.shape[1], rgb.shape[0])      # 멈추기 전에 읽는다
             await _ensure_stopped()
+            _restore_focal(old_focal)
             name = f"img_{i + 1:04d}.png"
             pil = Image.fromarray(rgb).convert("RGB")
             pil.save(os.path.join(out_dir, "images", name))
             _draw_boxes(pil, boxes).save(os.path.join(out_dir, "images_labeled", name))
-            base = {"image": f"images/{name}", "aisle_no": amr_scene.aisle_no(aisle), "state": state,
-                    "truth_passable": incidents.passable(state)}
+            base = {"image": f"images/{name}", "aisle_no": amr_scene.aisle_no(aisle), "state": state_name,
+                    "truth_passable": truth_ok, "rules": rules}
             if boxes:
                 rows += [dict(base, label=c, x_min=x0, y_min=y0, x_max=x1, y_max=y1) for c, x0, y0, x1, y1 in boxes]
             else:
@@ -309,6 +352,11 @@ async def generate(n=24, seed=0, out_dir=None, progress=None, should_stop=None):
             if progress:
                 progress(i + 1, n)
     finally:
+        incidents.VARIED = old_varied
+        try:
+            _restore_focal(old_focal)                     # 중간에 멈춘 경우에도 초점거리를 되돌린다
+        except NameError:
+            pass
         _detach_seg()                                     # 주행에는 필요 없는 어노테이터를 뗀다
         amr_scene.set_goal_marker_visible(True)           # 표시물 다시 보이게
         _scale_lights(lights, 1.0)                        # 조명을 원래 세기로
@@ -408,9 +456,10 @@ def _write_summary(folder, rows, summary):
         f.write("\n".join(lines) + "\n")
 
 
-async def run(n=24, seed=0, out_dir=None, judge=False, progress=None):
-    """사진 생성(+선택: Cosmos 판단). 결과: {"folder": 폴더, "summary": 정확도 요약 또는 None}"""
-    folder = await generate(n=n, seed=seed, out_dir=out_dir, progress=progress)
+async def run(n=24, seed=0, out_dir=None, judge=False, progress=None, **gen_kw):
+    """사진 생성(+선택: Cosmos 판단). gen_kw 는 generate() 로 넘어간다 (varied=True, states=("cone",), mix_prob=0.25).
+    결과: {"folder": 폴더, "summary": 정확도 요약 또는 None}"""
+    folder = await generate(n=n, seed=seed, out_dir=out_dir, progress=progress, **gen_kw)
     summary = None
     if judge:
         summary = await judge_folder(folder)

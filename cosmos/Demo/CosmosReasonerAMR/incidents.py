@@ -46,8 +46,9 @@ OBSTACLE_Y = 0.5                             # 통로 입구(y=-5.6)에서 약 6
 #   words    Cosmos 의 답에서 이 장애물을 알아보는 단어 (한국어·영어)
 #   parts    사진 박스 라벨: (장면 안 물체 이름의 앞부분, 라벨 이름, 박스 색, 작업자가 피하는가)
 #   placeable  False 면 드롭다운에 나오지 않는다 (작업자처럼 배치가 아니라 채점용인 것)
+VARIED = False                               # True 면 장애물 개수·위치·크기를 크게 흔든다 (학습 사진 생성용: data_gen.run(varied=True))
 OBSTACLES = {}
-RULE = {}                                    # 장애물별 판단: key -> "block" (막힘) 또는 "pass" (통과). 정답과 프롬프트가 함께 따른다
+RULE = {}                                   # 장애물별 판단: key -> "block" (막힘) 또는 "pass" (통과). 정답과 프롬프트가 함께 따른다
 
 
 def obstacle(key, ko, passable, nav2="", short=None, name=None, block_line="", pass_line="", words=(),
@@ -150,11 +151,32 @@ def reset_rules():
         RULE[k] = "pass" if OBSTACLES[k]["passable"] else "block"
 
 
+ALIAS = {"liquid": "spill"}   # 정답은 이 규칙의 판단을 따른다 (표지판 없는 액체→액체)
+
+
 def passable(state):
     """이 상태의 통로를 '통과 가능' 으로 보는 것이 정답인가 (버튼으로 정한 값). 비움 등 버튼이 없는 상태는 표의 값."""
-    if state in RULE:
-        return RULE[state] == "pass"
+    key = ALIAS.get(state, state)
+    if key in RULE:
+        return RULE[key] == "pass"
     return bool(OBSTACLES[state]["passable"]) if state in OBSTACLES else False
+
+
+def passable_all(states):
+    """장애물이 여러 개 섞인 통로: 모두 통과 규칙일 때만 통과 가능."""
+    return all(passable(s) for s in states)
+
+
+def add_obstacle(aisle, state, seed=None):
+    """이미 장애물이 놓인 통로에 다른 종류의 장애물을 하나 더 놓는다 (set_aisle 은 통로를 비우고 새로 놓는다).
+    같은 종류를 두 번 놓으면 이름이 겹치므로 다른 종류만 쓴다. 정답은 passable_all 로 계산한다."""
+    assert state in STATES and OBSTACLES[state]["build"] is not None, state
+    stage = omni.usd.get_context().get_stage()
+    group = f"{ROOT_PATH}/{aisle}"
+    if not stage.GetPrimAtPath(group):
+        UsdGeom.Xform.Define(stage, group)
+    rnd = random.Random(seed if seed is not None else hash((aisle, state, "add")) & 0xFFFF)
+    OBSTACLES[state]["build"](stage, group, amr_scene.AISLES[aisle], rnd)
 
 
 def expected_action(state):
@@ -209,6 +231,13 @@ _register_plain("clear", ko="비움", passable=True, nav2="통과")
           words=("박스", "상자", "팔레트", "box", "carton", "pallet"),
           parts=[("box", "fallen_box", (255, 170, 0), True)])
 def _build_boxes(stage, group, cx, rnd):
+    if VARIED:                                  # 다양화: 개수 2~7, 위치·크기·방향을 통로 안에서 흔든다 (정답은 규칙을 따르므로 그대로)
+        for i in range(rnd.randint(2, 7)):
+            tilt, sc = rnd.choice([0, 90]), rnd.uniform(0.75, 1.25)
+            p = _place(stage, f"{group}/box_{i}", BOX, cx + rnd.uniform(-1.35, 1.35), OBSTACLE_Y + rnd.uniform(-1.0, 1.0),
+                       yaw=rnd.uniform(0, 180), tilt=tilt, z=0.25 * sc if tilt else 0.0)
+            UsdGeom.XformCommonAPI(p).SetScale(Gf.Vec3f(sc, sc, sc))
+        return
     # 통로 폭(약 3.1 m) 전체에 박스가 쓰러져 흩어진 모습
     xs = [cx - 1.15, cx - 0.4, cx + 0.35, cx + 1.1]
     # 옆으로 쓰러진 박스(tilt 90)는 회전축이 바닥 중심이라 0.25 m 올려야 바닥에 닿는다
@@ -222,6 +251,22 @@ def _build_boxes(stage, group, cx, rnd):
                z=0.25 if tilt else 0.0)
 
 
+# 통로 한가운데에 고깔 한 개. 통로 폭이 3.1 m 라서 라이다는 옆으로 비켜 지나갈 수 있다.
+# passable 은 기본 정답이다 (막힘). 익스텐션의 '장애물별 판단' 버튼으로 바꾼다.
+@obstacle("cone", ko="고깔", short="고깔", passable=False, nav2="옆으로 비켜 통과",
+          block_line=f"- {CONE_SUBJECT}: the aisle is CLOSED (reroute).",
+          pass_line=f"- {CONE_SUBJECT}: allowed, does NOT block the robot (pass).",
+          words=("콘", "원뿔", "고깔", "교통", "cone"),
+          parts=[("cone", "cone", (255, 120, 0), True)])
+def _build_cone(stage, group, cx, rnd):
+    if VARIED:                                  # 다양화: 고깔 1~3개, 통로 안 아무 데나, 방향도 제각각
+        for i in range(rnd.choice([1, 1, 2, 3])):
+            _place(stage, f"{group}/cone_{i}", CONE, cx + rnd.uniform(-1.2, 1.2), OBSTACLE_Y + rnd.uniform(-1.2, 1.0),
+                   yaw=rnd.uniform(0, 360))
+        return
+    _place(stage, f"{group}/cone_0", CONE, cx, OBSTACLE_Y)
+
+
 # 의미 기반 상황: 라이다만으로는 놓치는 경우
 @obstacle("spill", ko="액체 흘림 + 통행불가 표시", short="액체 흘림", name="액체", passable=False,
           nav2="웅덩이를 못 보고 통과",
@@ -230,20 +275,16 @@ def _build_boxes(stage, group, cx, rnd):
           words=("wet floor", "wet-floor", "caution sign", "puddle", "liquid", "spill", "웅덩이", "액체", "젖은"),
           parts=[("sign", "wet_floor_sign", (255, 235, 0), True), ("puddle", "puddle", (0, 190, 255), False)])
 def _build_spill(stage, group, cx, rnd):
+    if VARIED:                                  # 다양화: 웅덩이 크기·위치, 표지판 좌우·거리 (25% 는 표지판만)
+        if rnd.random() > 0.25:
+            _puddle(stage, f"{group}/puddle", cx + rnd.uniform(-0.8, 0.8), OBSTACLE_Y - rnd.uniform(0.8, 2.2),
+                    radius=rnd.uniform(0.6, 1.3))
+        _place(stage, f"{group}/sign", WET, cx + rnd.choice([-1, 1]) * rnd.uniform(0.6, 1.2), OBSTACLE_Y - rnd.uniform(1.8, 3.0),
+               yaw=rnd.uniform(-40, 40))
+        return
     _puddle(stage, f"{group}/puddle", cx - 0.1, OBSTACLE_Y - 1.5, radius=0.95)
     # 표지판은 차선 오른쪽 끝(1.0 m)에: 라이다 주행이 표지판을 피하려고 옆으로 비키지 않고 웅덩이 위를 그대로 지나가게
     _place(stage, f"{group}/sign", WET, cx + 1.0, OBSTACLE_Y - 2.6, yaw=rnd.uniform(-20, 20))
-
-
-# 통로 한가운데에 고깔 한 개. 통로 폭이 3.1 m 라서 라이다는 옆으로 비켜 지나갈 수 있다.
-# passable 은 기본 정답이다 (막힘). 익스텐션의 '장애물별 판단' 버튼으로 바꾼다.
-@obstacle("cone", ko="고깔 1개", short="고깔", passable=False, nav2="옆으로 비켜 통과",
-          block_line=f"- {CONE_SUBJECT}: the aisle is CLOSED (reroute).",
-          pass_line=f"- {CONE_SUBJECT}: allowed, does NOT block the robot (pass).",
-          words=("콘", "원뿔", "고깔", "교통", "cone"),
-          parts=[("cone", "cone", (255, 120, 0), True)])
-def _build_cone(stage, group, cx, rnd):
-    _place(stage, f"{group}/cone_0", CONE, cx, OBSTACLE_Y)
 
 
 # 작업자는 배치가 아니라 주행 중에 걸어 다닌다 (dynamic_events.py). 채점용: 입구 사진에 걸어 다니는 작업자가
@@ -252,6 +293,17 @@ _register_plain("worker", ko="작업자 (돌발)", name="사람", passable=False
                 block_line=f"- {PERSON_SUBJECT}: the aisle is BLOCKED (reroute).",
                 pass_line=f"- {PERSON_SUBJECT}: people move away, NOT a problem (pass).",
                 words=("사람", "작업자", "person", "worker"), placeable=False)
+
+
+# ---- 어려운 장면 (Cosmos 가 놓치기 쉬운 것: 평가·학습용) ----------------------------------------------
+# 정답은 기존 규칙을 따른다 (ALIAS): 표지판 없는 액체 = '액체' 판단.
+# 사진 박스 라벨 이름은 기존 액체와 같은 앞부분(puddle)을 써서 그 표의 라벨을 그대로 쓴다.
+@obstacle("liquid", ko="액체만 (표지판 없음)", short="액체만", name="액체", passable=False, nav2="웅덩이를 못 보고 통과",
+          words=("wet floor", "wet-floor", "puddle", "liquid", "spill", "웅덩이", "액체", "젖은"))
+def _build_liquid(stage, group, cx, rnd):
+    """웅덩이만 놓고 표지판은 없다. 단서가 바닥의 어둡고 반짝이는 타원뿐이라 놓치기 쉽다."""
+    _puddle(stage, f"{group}/puddle", cx + rnd.uniform(-0.7, 0.7), OBSTACLE_Y + rnd.uniform(-1.5, 1.5),
+            radius=rnd.uniform(0.8, 1.3))
 
 
 # ---- 표에서 만든 값 (다른 파일은 이 이름들을 그대로 쓴다) -----------------------------------------

@@ -109,8 +109,9 @@ async def _fps_log(on_event, secs):
 
 
 async def run(aisle_states=None, goal="GOAL", rebuild=False, on_event=None, on_judgement=None, on_image=None,
-              mode="lidar", dynamic=True, save_data=False, on_block=None):
+              mode="lidar", dynamic=True, save_data=False, on_block=None, keep_layout=False):
     """aisle_states: {"A": "boxes", ...} (적지 않은 통로는 비움). mode: MODES 중 하나.
+    keep_layout: 켜면 장면에 이미 놓인 장애물이 aisle_states 와 같을 때 다시 놓지 않고 그대로 쓴다 (익스텐션의 '장애물 위치 랜덤').
     dynamic: 주행 중 걸어 다니는 작업자 3명(dynamic_events.py)을 켠다 (익스텐션의 작업자 토글 값).
     save_data: 켜면 통로 입구에서 Cosmos 에 보낸 사진을 박스 라벨 이미지·Cosmos 응답과 함께 datasets/aisle_drive_<시각>/ 에 저장한다
                (data_gen.DriveRecorder). Cosmos 를 쓰는 모드(lidar)에서만 사진이 있다. 기본 꺼짐.
@@ -176,9 +177,13 @@ async def run(aisle_states=None, goal="GOAL", rebuild=False, on_event=None, on_j
             seg = data_gen._seg_annotator(capture._ensure(amr_scene.FRONT_CAM, capture.RESOLUTION))
             status["data_dir"] = rec.dir
             _route(lambda r: r.prepare_map())       # 도착했을 때 위에서 본 지도 사진을 찍을 렌더 프로덕트도 Play 전에 만들어 둔다
-        incidents.clear_all()
-        for a, s in (aisle_states or {}).items():
-            incidents.set_aisle(a, s)
+        want = {a: (aisle_states or {}).get(a, "clear") for a in amr_scene.AISLES}
+        if keep_layout and not rebuild and incidents.truth() == want:
+            pass                                    # 화면에서 이미 놓은 배치(랜덤 위치 포함)를 그대로 쓴다. 다시 놓으면 위치가 바뀐다
+        else:
+            incidents.clear_all()
+            for a, s in (aisle_states or {}).items():
+                incidents.set_aisle(a, s)
         # 새로 놓은 물체가 렌더러에 들어갈 때까지 몇 프레임 기다린다
         # (놓자마자 같은 프레임에 Play 하면 콘·표지판 등이 화면에 안 그려진 적이 있다)
         for _ in range(10):
